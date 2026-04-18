@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Antigravity — Cosmic Hand Experience</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;background:#060410;overflow:hidden;font-family:'Segoe UI',sans-serif}
+  #wrap{position:relative;width:100vw;height:100vh;background:#060410;overflow:hidden}
+  #vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0.8}
+  #cvs{position:absolute;inset:0;width:100%;height:100%}
+  #ui{position:absolute;top:16px;left:16px;right:16px;display:flex;justify-content:space-between;align-items:flex-start;z-index:10}
+  #statusMsg{color:rgba(255,255,255,0.9);font-size:13px;background:rgba(6,4,16,0.6);padding:7px 16px;border-radius:24px;border:1px solid rgba(255,255,255,0.1);backdrop-filter:blur(8px);letter-spacing:0.3px}
+  #controls{display:flex;gap:8px}
+  .btn{background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.2);color:rgba(255,255,255,0.9);font-size:12px;padding:7px 16px;border-radius:24px;cursor:pointer;backdrop-filter:blur(8px);transition:all 0.2s;letter-spacing:0.3px}
+  .btn:hover{background:rgba(255,255,255,0.18);border-color:rgba(255,255,255,0.4)}
+  .btn.rec{border-color:rgba(255,120,140,0.5);color:#ffb3be}
+  .btn.rec.active{background:rgba(255,60,80,0.3);border-color:#ff3c50;animation:pulse 1.2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.55}}
+  #score{position:absolute;top:60px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.5);font-size:12px;letter-spacing:1px;pointer-events:none}
+  #hint{position:absolute;bottom:18px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.38);font-size:12px;letter-spacing:0.5px;pointer-events:none}
+  #title{position:absolute;top:16px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,0.18);font-size:11px;letter-spacing:3px;text-transform:uppercase;pointer-events:none;z-index:10}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <video id="vid" autoplay playsinline muted></video>
+  <canvas id="cvs"></canvas>
+  <div id="title">Antigravity ✦ Cosmic</div>
+  <div id="ui">
+    <div id="statusMsg">Initialising...</div>
+    <div id="controls">
+      <button class="btn rec" id="recBtn" onclick="toggleRecord()">&#9679; Record</button>
+      <button class="btn" onclick="addShip()">+ Spaceship</button>
+      <button class="btn" onclick="clearDust()">Clear dust</button>
+    </div>
+  </div>
+  <div id="score">Collisions: <span id="collCount">0</span></div>
+  <div id="hint">Open palms push planets · Pinch to grab & fling · Collide them for stardust!</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script>
+const wrap=document.getElementById('wrap');
+const vid=document.getElementById('vid');
+const cvs=document.getElementById('cvs');
+const ctx=cvs.getContext('2d');
+const statusMsg=document.getElementById('statusMsg');
+const recBtn=document.getElementById('recBtn');
+const collCount=document.getElementById('collCount');
+
+let W,H;
+function resize(){W=cvs.width=window.innerWidth;H=cvs.height=window.innerHeight;}
+resize();
+window.addEventListener('resize',resize);
+
+const PASTEL=['#f9c6d0','#c6d9f9','#c6f9e0','#f9eac6','#e8c6f9','#f9f0c6','#c6f9f4','#f9d4c6','#d4c6f9','#ffd6e8'];
+const PNAMES=['Saturn','Neptune','Venus','Lyra','Ceres','Phoebe'];
+
+let planets=[],dust=[],stars=[],bgStars=[],ships=[],handData=[];
+let collisions=0,recorder=null,recording=false,chunks=[];
+
+// ── background stars ──────────────────────────────────────
+function mkBgStars(){
+  bgStars=[];
+  for(let i=0;i<320;i++){
+    bgStars.push({x:Math.random()*W,y:Math.random()*H,r:Math.random()*1.6+0.2,a:Math.random()*0.7+0.2,t:Math.random()*Math.PI*2,spd:0.004+Math.random()*0.012,col:Math.random()<0.15?PASTEL[Math.floor(Math.random()*PASTEL.length)]:'#fff'});
+  }
+}
+mkBgStars();
+window.addEventListener('resize',mkBgStars);
+
+// ── planets ───────────────────────────────────────────────
+function mkPlanet(x,y){
+  const col=PASTEL[Math.floor(Math.random()*PASTEL.length)];
+  const col2=PASTEL[Math.floor(Math.random()*PASTEL.length)];
+  const r=42+Math.random()*26;
+  return{
+    x:x||W*(0.2+Math.random()*0.6),y:y||H*(0.25+Math.random()*0.45),
+    vx:(Math.random()-0.5)*0.5,vy:(Math.random()-0.5)*0.5,
+    r,col,col2,
+    hasRing:Math.random()>0.45,hasMoon:Math.random()>0.5,
+    moonAngle:Math.random()*Math.PI*2,moonSpd:0.018+Math.random()*0.018,
+    name:PNAMES[Math.floor(Math.random()*PNAMES.length)],
+    rot:0,rotSpd:(Math.random()-0.5)*0.007,
+    pulse:0,pulseDir:1,grabbed:false,grabHand:-1
+  };
+}
+planets.push(mkPlanet(null,null));
+planets.push(mkPlanet(null,null));
+
+// ── spaceships ────────────────────────────────────────────
+const SHIP_COLS=['#f9c6d0','#c6d9f9','#c6f9e0','#e8c6f9','#f9eac6'];
+function mkShip(){
+  const col=SHIP_COLS[Math.floor(Math.random()*SHIP_COLS.length)];
+  const side=Math.random()<0.5?-1:1;
+  return{
+    x:side<0?-60:W+60,y:H*(0.1+Math.random()*0.8),
+    vx:side*(0.6+Math.random()*1.2),vy:(Math.random()-0.5)*0.5,
+    col,scale:0.7+Math.random()*0.6,
+    rot:0,thruster:0,thrusterDir:1,
+    type:Math.floor(Math.random()*3),
+    blinkT:0,blinkSpd:0.05+Math.random()*0.04
+  };
+}
+for(let i=0;i<4;i++) ships.push(mkShip());
+
+function addShip(){ships.push(mkShip());}
+
+function drawShip(s){
+  ctx.save();
+  ctx.translate(s.x,s.y);
+  const facing=s.vx>=0?1:-1;
+  ctx.scale(facing*s.scale,s.scale);
+  ctx.rotate(s.vy*0.08*facing);
+
+  // thruster flame
+  s.thruster+=s.thrusterDir*0.08;
+  if(s.thruster>1)s.thrusterDir=-1;
+  if(s.thruster<0){s.thrusterDir=1;s.thruster=0;}
+  const flameLen=10+s.thruster*14;
+  ctx.save();
+  ctx.globalAlpha=0.7+s.thruster*0.3;
+  // flame gradient approximation using arcs
+  ctx.beginPath();
+  ctx.moveTo(-22,-4);
+  ctx.lineTo(-22-flameLen,0);
+  ctx.lineTo(-22,4);
+  ctx.fillStyle=s.thruster>0.5?'#ffd6a0':'#ffb3be';
+  ctx.fill();
+  ctx.restore();
+
+  // body
+  ctx.beginPath();
+  ctx.moveTo(24,0);
+  ctx.lineTo(-10,-10);
+  ctx.lineTo(-22,-6);
+  ctx.lineTo(-22,6);
+  ctx.lineTo(-10,10);
+  ctx.closePath();
+  ctx.strokeStyle=s.col;
+  ctx.lineWidth=1.8;
+  ctx.stroke();
+  ctx.fillStyle=s.col+'22';
+  ctx.fill();
+
+  // cockpit dome
+  ctx.beginPath();
+  ctx.ellipse(6,0,8,6,0,0,Math.PI*2);
+  ctx.strokeStyle=s.col+'cc';
+  ctx.lineWidth=1.2;
+  ctx.stroke();
+  ctx.fillStyle=s.col+'18';
+  ctx.fill();
+
+  // wing
+  ctx.beginPath();
+  ctx.moveTo(0,-10);
+  ctx.lineTo(-14,-22);
+  ctx.lineTo(-20,-12);
+  ctx.lineTo(-10,-8);
+  ctx.strokeStyle=s.col+'aa';
+  ctx.lineWidth=1.2;
+  ctx.stroke();
+  ctx.fillStyle=s.col+'15';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(0,10);
+  ctx.lineTo(-14,22);
+  ctx.lineTo(-20,12);
+  ctx.lineTo(-10,8);
+  ctx.strokeStyle=s.col+'aa';
+  ctx.lineWidth=1.2;
+  ctx.stroke();
+  ctx.fillStyle=s.col+'15';
+  ctx.fill();
+
+  // blinking nav light
+  s.blinkT+=s.blinkSpd;
+  const blink=(Math.sin(s.blinkT)>0);
+  if(blink){
+    ctx.beginPath();ctx.arc(20,0,2.5,0,Math.PI*2);
+    ctx.fillStyle='#fff';ctx.fill();
+  }
+
+  // exhaust dots trail
+  if(Math.random()<0.3){
+    ctx.restore();
+    ctx.save();
+    ctx.translate(s.x-(facing*s.scale*22),s.y);
+    ctx.beginPath();
+    ctx.arc((Math.random()-0.5)*4,(Math.random()-0.5)*5,1.5,0,Math.PI*2);
+    ctx.fillStyle=s.col+'88';
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  ctx.restore();
+}
+
+// ── dust ──────────────────────────────────────────────────
+function spawnDust(x,y,c1,c2,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,spd=1.5+Math.random()*6;
+    dust.push({x,y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,r:1.5+Math.random()*4,
+      col:Math.random()<0.5?c1:c2,life:1,decay:0.01+Math.random()*0.016,
+      rot:Math.random()*Math.PI*2,rotV:(Math.random()-0.5)*0.18,
+      star:Math.random()<0.35});
+  }
+}
+
+// ── hand helpers ──────────────────────────────────────────
+function getLM(hand,idx){const lm=hand.landmarks[idx];return{x:(1-lm.x)*W,y:lm.y*H};}
+function palmCtr(hand){const p=[0,5,9,13,17];let sx=0,sy=0;p.forEach(i=>{const l=getLM(hand,i);sx+=l.x;sy+=l.y;});return{x:sx/5,y:sy/5};}
+function palmR(hand){const c=palmCtr(hand),w=getLM(hand,5);return Math.hypot(w.x-c.x,w.y-c.y)*1.3;}
+function pinchD(hand){const t=getLM(hand,4),i=getLM(hand,8);return Math.hypot(t.x-i.x,t.y-i.y);}
+function pinchPt(hand){const t=getLM(hand,4),i=getLM(hand,8);return{x:(t.x+i.x)/2,y:(t.y+i.y)/2};}
+
+// ── drawing ───────────────────────────────────────────────
+function drawBgStars(){
+  bgStars.forEach(s=>{
+    s.t+=s.spd;
+    const flicker=0.4+0.6*Math.sin(s.t);
+    ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
+    ctx.fillStyle=s.col==='#fff'?`rgba(255,255,255,${(s.a*flicker).toFixed(2)})`:s.col+(Math.round(s.a*flicker*200).toString(16).padStart(2,'0'));
+    ctx.fill();
+  });
+}
+
+function drawPlanet(p){
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.rot);
+  if(p.hasRing){
+    ctx.save();ctx.rotate(0.38);ctx.scale(1,0.25);
+    ctx.beginPath();ctx.arc(0,0,p.r*1.82,0,Math.PI*2);
+    ctx.strokeStyle=p.col2+'88';ctx.lineWidth=p.r*0.38;ctx.stroke();
+    ctx.restore();
+  }
+  ctx.beginPath();ctx.arc(0,0,p.r,0,Math.PI*2);
+  ctx.strokeStyle=p.col;ctx.lineWidth=2.5+(p.pulse*2);ctx.stroke();
+  ctx.beginPath();ctx.arc(0,0,p.r*0.62,0,Math.PI*2);
+  ctx.strokeStyle=p.col2+'77';ctx.lineWidth=1.5;ctx.stroke();
+  [0.2,0.42,0.68,0.88].forEach(b=>{
+    ctx.beginPath();ctx.arc(0,0,p.r*b,Math.PI*0.18,Math.PI*1.82);
+    ctx.strokeStyle=p.col+'44';ctx.lineWidth=1;ctx.stroke();
+  });
+  if(p.pulse>0.4){
+    ctx.beginPath();ctx.arc(0,0,p.r+8+p.pulse*12,0,Math.PI*2);
+    ctx.strokeStyle=p.col+Math.round(p.pulse*60).toString(16).padStart(2,'0');
+    ctx.lineWidth=1;ctx.stroke();
+  }
+  ctx.restore();
+  if(p.hasMoon){
+    const mx=p.x+Math.cos(p.moonAngle)*(p.r+22);
+    const my=p.y+Math.sin(p.moonAngle)*(p.r+22)*0.38;
+    ctx.beginPath();ctx.arc(mx,my,5.5,0,Math.PI*2);
+    ctx.strokeStyle=p.col+'cc';ctx.lineWidth=1.5;ctx.stroke();
+  }
+  ctx.font='11px sans-serif';ctx.textAlign='center';
+  ctx.fillStyle=p.col+'bb';ctx.fillText(p.name,p.x,p.y+p.r+18);
+}
+
+function drawDust(){
+  dust.forEach(d=>{
+    ctx.save();ctx.globalAlpha=d.life*0.92;ctx.translate(d.x,d.y);ctx.rotate(d.rot);
+    if(d.star){
+      ctx.strokeStyle=d.col;ctx.lineWidth=1.2;
+      for(let i=0;i<4;i++){ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(Math.cos(i*Math.PI/2)*d.r*1.8,Math.sin(i*Math.PI/2)*d.r*1.8);ctx.stroke();}
+    } else {
+      ctx.beginPath();ctx.arc(0,0,d.r,0,Math.PI*2);ctx.fillStyle=d.col;ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function drawHand(hand){
+  const isPinching=pinchD(hand)<40;
+  const conns=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],[0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17]];
+  ctx.save();
+  ctx.strokeStyle=isPinching?'rgba(255,255,255,0.92)':'rgba(255,255,255,0.42)';
+  ctx.lineWidth=1.5;
+  conns.forEach(([a,b])=>{const pa=getLM(hand,a),pb=getLM(hand,b);ctx.beginPath();ctx.moveTo(pa.x,pa.y);ctx.lineTo(pb.x,pb.y);ctx.stroke();});
+  for(let i=0;i<21;i++){
+    const p=getLM(hand,i);const big=i===4||i===8;
+    ctx.beginPath();ctx.arc(p.x,p.y,big?6:2.5,0,Math.PI*2);
+    ctx.fillStyle=isPinching&&big?'#f9c6d0':'rgba(255,255,255,0.82)';ctx.fill();
+  }
+  if(isPinching){
+    const pp=pinchPt(hand);
+    ctx.beginPath();ctx.arc(pp.x,pp.y,20,0,Math.PI*2);
+    ctx.strokeStyle='rgba(249,198,208,0.6)';ctx.lineWidth=2;ctx.stroke();
+  }
+  const pc=palmCtr(hand),pr=palmR(hand);
+  ctx.beginPath();ctx.arc(pc.x,pc.y,pr,0,Math.PI*2);
+  ctx.strokeStyle='rgba(255,255,255,0.1)';ctx.lineWidth=1;ctx.stroke();
+  ctx.restore();
+}
+
+// ── update ────────────────────────────────────────────────
+function update(){
+  dust.forEach(d=>{d.x+=d.vx;d.y+=d.vy;d.vx*=0.96;d.vy*=0.96;d.vy+=0.025;d.life-=d.decay;d.rot+=d.rotV;});
+  dust=dust.filter(d=>d.life>0);
+
+  ships.forEach(s=>{
+    s.x+=s.vx;s.y+=s.vy;
+    s.vy*=0.998;
+    if(s.x>W+100)s.x=-100;
+    if(s.x<-100)s.x=W+100;
+    if(s.y<0){s.y=0;s.vy=Math.abs(s.vy);}
+    if(s.y>H){s.y=H;s.vy=-Math.abs(s.vy);}
+  });
+
+  planets.forEach(p=>{
+    p.rot+=p.rotSpd;p.moonAngle+=p.moonSpd;
+    p.pulse+=p.pulseDir*0.035;
+    if(p.pulse>1)p.pulseDir=-1;if(p.pulse<0)p.pulseDir=1;
+    if(!p.grabbed){
+      p.x+=p.vx;p.y+=p.vy;p.vx*=0.997;p.vy*=0.997;
+      if(p.x-p.r<0){p.x=p.r;p.vx=Math.abs(p.vx);}
+      if(p.x+p.r>W){p.x=W-p.r;p.vx=-Math.abs(p.vx);}
+      if(p.y-p.r<0){p.y=p.r;p.vy=Math.abs(p.vy);}
+      if(p.y+p.r>H){p.y=H-p.r;p.vy=-Math.abs(p.vy);}
+    }
+  });
+
+  for(let i=0;i<planets.length;i++){
+    for(let j=i+1;j<planets.length;j++){
+      const a=planets[i],b=planets[j];
+      const dx=b.x-a.x,dy=b.y-a.y,dist=Math.hypot(dx,dy);
+      const minD=a.r+b.r+6;
+      if(dist<minD&&dist>0.1){
+        collisions++;collCount.textContent=collisions;
+        const nx=dx/dist,ny=dy/dist;
+        const rv=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;
+        if(rv>0){a.vx-=rv*nx*0.75;a.vy-=rv*ny*0.75;b.vx+=rv*nx*0.75;b.vy+=rv*ny*0.75;}
+        const ov=(minD-dist)/2;a.x-=nx*ov;a.y-=ny*ov;b.x+=nx*ov;b.y+=ny*ov;
+        a.pulse=1;b.pulse=1;
+        const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
+        spawnDust(cx,cy,a.col,b.col,70);
+        for(let k=0;k<18;k++){
+          const ang=Math.random()*Math.PI*2,dd=a.r+Math.random()*40;
+          bgStars.push({x:cx+Math.cos(ang)*dd,y:cy+Math.sin(ang)*dd,r:2+Math.random()*1.5,a:1,t:0,spd:0.06,col:Math.random()<0.5?a.col:b.col});
+          if(bgStars.length>500)bgStars.shift();
+        }
+      }
+    }
+  }
+
+  handData.forEach((hand,hi)=>{
+    const pc=palmCtr(hand),pr=palmR(hand);
+    const isPinching=pinchD(hand)<40,pp=pinchPt(hand);
+    planets.forEach(p=>{
+      if(isPinching){
+        const d=Math.hypot(pp.x-p.x,pp.y-p.y);
+        if(!p.grabbed&&d<p.r+16){p.grabbed=true;p.grabHand=hi;}
+        if(p.grabbed&&p.grabHand===hi){p.vx+=(pp.x-p.x)*0.13;p.vy+=(pp.y-p.y)*0.13;p.vx*=0.68;p.vy*=0.68;}
+      } else {
+        if(p.grabbed&&p.grabHand===hi){p.grabbed=false;p.grabHand=-1;}
+        const d=Math.hypot(pc.x-p.x,pc.y-p.y);
+        if(d<pr+p.r+12){const nx=(p.x-pc.x)/(d||1),ny=(p.y-pc.y)/(d||1),push=Math.max(0,(pr+p.r+12-d))*0.065;p.vx+=nx*push;p.vy+=ny*push;}
+      }
+    });
+  });
+}
+
+// ── render loop ───────────────────────────────────────────
+function render(){
+  requestAnimationFrame(render);
+  ctx.clearRect(0,0,W,H);
+  drawBgStars();
+  drawDust();
+  ships.forEach(drawShip);
+  planets.forEach(drawPlanet);
+  handData.forEach(drawHand);
+}
+render();
+setInterval(update,16);
+
+function clearDust(){dust=[];}
+
+// ── recording ─────────────────────────────────────────────
+function toggleRecord(){
+  if(!recording){
+    const stream=cvs.captureStream(30);
+    chunks=[];
+    try{recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp9'});}
+    catch(e){recorder=new MediaRecorder(stream);}
+    recorder.ondataavailable=e=>{if(e.data.size>0)chunks.push(e.data);};
+    recorder.onstop=()=>{
+      const blob=new Blob(chunks,{type:'video/webm'});
+      const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+      a.download='antigravity-cosmic-'+Date.now()+'.webm';a.click();
+    };
+    recorder.start(200);recording=true;
+    recBtn.textContent='⬛ Stop & Save';recBtn.classList.add('active');
+  } else {
+    recorder.stop();recording=false;
+    recBtn.textContent='⬤ Record';recBtn.classList.remove('active');
+  }
+}
+
+// ── mediapipe ─────────────────────────────────────────────
+(async()=>{
+  try{
+    const mpH=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+    mpH.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:0.72,minTrackingConfidence:0.65});
+    mpH.onResults(r=>{
+      handData=r.multiHandLandmarks?r.multiHandLandmarks.map((lm,i)=>({landmarks:lm,side:r.multiHandedness?.[i]?.label})):[];
+      statusMsg.style.opacity=handData.length?'0':'1';
+      if(!handData.length)statusMsg.textContent='Show your hands!';
+    });
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:1280,height:720}});
+    vid.srcObject=stream;await vid.play();
+    statusMsg.textContent='Loading hand model...';
+    const cam=new Camera(vid,{onFrame:async()=>{await mpH.send({image:vid});},width:1280,height:720});
+    cam.start();
+    statusMsg.textContent='Ready — show your hands!';
+  }catch(e){
+    statusMsg.textContent='Allow camera access to begin';
+    console.error(e);
+  }
+})();
+</script>
+</body>
+</html>
